@@ -1,0 +1,267 @@
+From 98a8a1f8627f4ebaf1f21be4f2d60eeda535ee31 Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:02:36 -0600
+Subject: [PATCH] Prefer hardware OpenGL when Windows lacks usable DirectX 12
+
+---
+ Cargo.lock                      | 13 +++++
+ Cargo.toml                      |  1 +
+ README.md                       | 17 +++---
+ apps/soundcraft/Cargo.toml      |  1 +
+ apps/soundcraft/src/graphics.rs | 93 ---------------------------------
+ apps/soundcraft/src/logging.rs  |  2 +-
+ apps/soundcraft/src/main.rs     | 21 ++++++--
+ 7 files changed, 41 insertions(+), 107 deletions(-)
+ delete mode 100644 apps/soundcraft/src/graphics.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 2e328d3..d211232 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1438,6 +1438,18 @@ name = "craft-fonts-build"
+ version = "0.1.0"
+ source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
+ 
++[[package]]
++name = "craft-gpu"
++version = "0.1.0"
++source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
++dependencies = [
++ "egui-wgpu",
++ "log",
++ "pollster 1.0.1",
++ "serde",
++ "thiserror 2.0.21",
++]
++
+ [[package]]
+ name = "craft-host"
+ version = "0.1.0"
+@@ -6068,6 +6080,7 @@ dependencies = [
+  "clap",
+  "craft-audio",
+  "craft-control",
++ "craft-gpu",
+  "craft-nightly",
+  "craft-update",
+  "eframe",
+diff --git a/Cargo.toml b/Cargo.toml
+index af4a3cf..7ec4ab7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -86,6 +86,7 @@ craft-automation = { version = "0.1.0", git = "https://github.com/storytold/craf
+ craft-control = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+ 
+ # ui
++craft-gpu = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", features = ["startup"] }
+ craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+ craft-behavior = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+ # The framework runtime's host: the app's identity, its window services, its key overrides and the theme mode
+diff --git a/README.md b/README.md
+index 4db454e..3ea5d83 100644
+--- a/README.md
++++ b/README.md
+@@ -310,21 +310,22 @@ was the last release with both an x86 MSI and portable ZIP.
+ 
+ Installers and executables are code-signed.
+ 
+-**If the app doesn't open on Windows:** the desktop app initializes only DirectX 12 by default.
+-Letting wgpu also create an OpenGL instance can crash some graphics drivers (AMD's
+-`atio6axx.dll`) before the window appears, so the app would flash in Task Manager and quit.
+-`WGPU_BACKEND` overrides the default for troubleshooting (for example `dx12` or `vulkan`). In
++On 64-bit Windows, SoundCraft uses DirectX 12 when it finds a usable hardware adapter. On older
++graphics drivers without usable DirectX 12, it can use hardware OpenGL. If DirectX 12 offers
++only Microsoft's software renderer (WARP), it remains available for machines with no usable
++OpenGL driver.
++
++The startup log records the available DirectX 12 adapters and the backend used by the window
++when it opens. `WGPU_BACKEND` overrides the automatic choice for troubleshooting (for example
++`dx12` or `gl`). Some AMD drivers crash during OpenGL initialization. To force DirectX 12 in
+ PowerShell, from the folder containing the executable:
+ 
+ ```powershell
+-$env:WGPU_BACKEND = "vulkan"
++$env:WGPU_BACKEND = "dx12"
+ & .\soundcraft.exe
+ Remove-Item Env:WGPU_BACKEND                     # restore the default for later launches
+ ```
+ 
+-An explicit `gl` override can bring the driver crash back on affected systems. The macOS, Linux
+-and web backend defaults are unchanged.
+-
+ DirectX 12 shaders are compiled with FXC, which is part of Windows, so no `dxcompiler.dll` or
+ `dxil.dll` is needed ("Parent device is lost" at start, #185). `$env:WGPU_DX12_COMPILER = "dxc"`
+ (or `"auto"`) selects wgpu's DXC handling again for troubleshooting.
+diff --git a/apps/soundcraft/Cargo.toml b/apps/soundcraft/Cargo.toml
+index 0a3600f..7ebde6c 100644
+--- a/apps/soundcraft/Cargo.toml
++++ b/apps/soundcraft/Cargo.toml
+@@ -50,6 +50,7 @@ objc2 = "0.6"
+ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder"] }
+ 
+ [target.'cfg(windows)'.dependencies]
++craft-gpu.workspace = true
+ craft-update = { workspace = true }
+ # The Nightly flavor's explicit taskbar identity (process_identity.rs); stable sets none.
+ winsafe = { version = "0.0.29", features = ["user", "shell"] }
+diff --git a/apps/soundcraft/src/graphics.rs b/apps/soundcraft/src/graphics.rs
+deleted file mode 100644
+index 2a932a6..0000000
+--- a/apps/soundcraft/src/graphics.rs
++++ /dev/null
+@@ -1,93 +0,0 @@
+-//! Windows graphics instance configuration, applied before wgpu can initialize any driver.
+-
+-use eframe::{
+-    NativeOptions,
+-    egui_wgpu::WgpuSetup,
+-    wgpu::{Backends, Dx12Compiler},
+-};
+-
+-/// Default to DirectX 12 with FXC before creating the wgpu instance. Explicit
+-/// `WGPU_BACKEND` and `WGPU_DX12_COMPILER` choices, read by the caller, take precedence.
+-pub fn configure(options: &mut NativeOptions, backend_override: Option<Backends>, compiler_override: Option<Dx12Compiler>) {
+-    if let WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+-        // eframe's default includes GL. Creating that backend can crash inside AMD's
+-        // atio6axx.dll before adapter selection or any Rust error handling runs, so the
+-        // window never appears. Choosing an adapter afterwards is too late: only leaving GL
+-        // out of the instance avoids it. This matches the verified WGPU_BACKEND=dx12
+-        // workaround without mutating process environment variables.
+-        create.instance_descriptor.backends = backend_override.unwrap_or(Backends::DX12);
+-        // Auto loads whichever dxcompiler.dll the DLL search path finds; SoundCraft ships
+-        // none, and without a matching dxil.dll the unsigned-DXIL warning fails wgpu's
+-        // indirect-validation pipeline and loses the device before the first frame
+-        // (issue #185). FXC uses the compiler that is part of Windows.
+-        create.instance_descriptor.backend_options.dx12.shader_compiler = compiler_override.unwrap_or(Dx12Compiler::Fxc);
+-        log::info!(
+-            "Windows graphics: backends={:?}, DX12 compiler={:?}",
+-            create.instance_descriptor.backends,
+-            create.instance_descriptor.backend_options.dx12.shader_compiler
+-        );
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    fn configured_backends(backend_override: Option<Backends>) -> Backends {
+-        let mut options = NativeOptions::default();
+-        configure(&mut options, backend_override, None);
+-        let WgpuSetup::CreateNew(create) = options.wgpu_options.wgpu_setup else {
+-            panic!("default native options must create a wgpu instance");
+-        };
+-        create.instance_descriptor.backends
+-    }
+-
+-    #[test]
+-    fn windows_default_initializes_only_dx12() {
+-        // eframe's own default (PRIMARY | GL) would initialize OpenGL as well.
+-        let WgpuSetup::CreateNew(eframe_default) = NativeOptions::default().wgpu_options.wgpu_setup else {
+-            panic!("default native options must create a wgpu instance");
+-        };
+-        assert!(eframe_default.instance_descriptor.backends.contains(Backends::GL));
+-        assert_eq!(configured_backends(None), Backends::DX12);
+-    }
+-
+-    #[test]
+-    fn windows_default_uses_fxc_instead_of_searching_for_dxc() {
+-        let mut options = NativeOptions::default();
+-        if let WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+-            // Auto can find an unrelated DXC without its matching DXIL runtime (issue #185).
+-            create.instance_descriptor.backend_options.dx12.shader_compiler = Dx12Compiler::Auto;
+-        }
+-        configure(&mut options, None, None);
+-        let WgpuSetup::CreateNew(create) = options.wgpu_options.wgpu_setup else {
+-            panic!("default native options must create a wgpu instance");
+-        };
+-        assert!(matches!(create.instance_descriptor.backend_options.dx12.shader_compiler, Dx12Compiler::Fxc));
+-    }
+-
+-    #[test]
+-    fn explicit_compiler_override_is_preserved() {
+-        for compiler in [Dx12Compiler::Fxc, Dx12Compiler::Auto, Dx12Compiler::DynamicDxc { dxc_path: "custom/dxcompiler.dll".into() }] {
+-            let mut options = NativeOptions::default();
+-            configure(&mut options, None, Some(compiler.clone()));
+-            let WgpuSetup::CreateNew(create) = options.wgpu_options.wgpu_setup else {
+-                panic!("default native options must create a wgpu instance");
+-            };
+-            match (compiler, create.instance_descriptor.backend_options.dx12.shader_compiler) {
+-                (Dx12Compiler::Fxc, Dx12Compiler::Fxc) | (Dx12Compiler::Auto, Dx12Compiler::Auto) => {}
+-                (Dx12Compiler::DynamicDxc { dxc_path: expected }, Dx12Compiler::DynamicDxc { dxc_path: actual }) => {
+-                    assert_eq!(actual, expected);
+-                }
+-                (expected, actual) => panic!("compiler override changed from {expected:?} to {actual:?}"),
+-            }
+-        }
+-    }
+-
+-    #[test]
+-    fn explicit_backend_override_is_preserved() {
+-        for backends in [Backends::VULKAN, Backends::GL, Backends::DX12, Backends::VULKAN | Backends::DX12, Backends::empty()] {
+-            assert_eq!(configured_backends(Some(backends)), backends);
+-        }
+-    }
+-}
+diff --git a/apps/soundcraft/src/logging.rs b/apps/soundcraft/src/logging.rs
+index 54d5d06..1683c7b 100644
+--- a/apps/soundcraft/src/logging.rs
++++ b/apps/soundcraft/src/logging.rs
+@@ -49,7 +49,7 @@ pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+ /// Records kept in memory until the log file is attached.
+ pub const MAX_PENDING: usize = 512;
+ /// The built-in filter when `RUST_LOG` is unset or empty.
+-pub const DEFAULT_FILTER: &str = "warn,soundcraft*=info";
++pub const DEFAULT_FILTER: &str = "warn,soundcraft*=info,craft_gpu::device::windows=info";
+ /// The longest message kept from the audio thread (longer ones are cut, marked with `…`).
+ pub const REALTIME_MESSAGE_BYTES: usize = 480;
+ /// The longest target kept from the audio thread.
+diff --git a/apps/soundcraft/src/main.rs b/apps/soundcraft/src/main.rs
+index 7aa6b11..acbe25c 100644
+--- a/apps/soundcraft/src/main.rs
++++ b/apps/soundcraft/src/main.rs
+@@ -17,8 +17,6 @@ mod build_flavor;
+ mod config;
+ mod control_server;
+ mod env;
+-#[cfg(any(target_os = "windows", test))]
+-mod graphics;
+ mod launch_args;
+ mod launch_profile;
+ mod logging;
+@@ -375,9 +373,11 @@ fn main() -> eframe::Result {
+     if let Some(icon) = app_icon() {
+         options.viewport = options.viewport.with_icon(icon);
+     }
+-    // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
+-    #[cfg(target_os = "windows")]
+-    graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
++    // The shared startup policy offers hardware OpenGL when DirectX 12 has no usable GPU.
++    #[cfg(windows)]
++    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
++        craft_gpu::configure(setup);
++    }
+     // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
+     // manager showed a "no" cursor. Run through XWayland when it's there; SOUNDCRAFT_WAYLAND=1
+     // keeps the native Wayland backend.
+@@ -420,6 +420,17 @@ fn main() -> eframe::Result {
+         os_window::name_for(os_window::identity()),
+         options,
+         Box::new(move |cc| {
++            #[cfg(windows)]
++            if let Some(render_state) = &cc.wgpu_render_state {
++                let adapter = render_state.adapter.get_info();
++                log::info!(
++                    "graphics: window draws with {:?} on {} ({:?}, driver {})",
++                    adapter.backend,
++                    adapter.name,
++                    adapter.device_type,
++                    adapter.driver
++                );
++            }
+             soundcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11)?;
+             let player =
+                 if no_audio { None } else { Some(soundcraft_playback::Player::with_config(Arc::new(engine.session().clone()), &prefs.audio)) };
+-- 
+2.50.1 (Apple Git-155)
+
