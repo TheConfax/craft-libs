@@ -1,0 +1,34 @@
+name: Temporary native Windows benchmark preflight
+
+on:
+  push:
+    branches: [codex/low-end-windows-fallback-validation]
+    paths:
+      - .github/workflows/temporary-windows-fallback-benchmark-preflight.yml
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the published SoundCraft build twice to validate the harness
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 2 -o published.zip https://github.com/storytold/soundcraft/releases/download/v0.21.0/soundcraft-0.21.0-windows-x64-portable.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path published.zip -DestinationPath published
+          $app = (Get-ChildItem -Path published -Recurse -Filter soundcraft.exe | Select-Object -First 1).FullName
+          if (!$app) { throw 'No published SoundCraft executable' }
+          python fallback-validation/compare-windows-fallback.py soundcraft --baseline $app --candidate $app --rounds 1 --idle-seconds 3 --moves 8 --output preflight.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fallback-harness-preflight
+          path: preflight.json
+          retention-days: 7
