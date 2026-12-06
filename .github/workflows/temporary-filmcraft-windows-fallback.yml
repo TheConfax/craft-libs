@@ -40,4 +40,5 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/filmcraft-target
           CARGO_PROFILE_RELEASE_LTO: 'false'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: cargo test --locked --release -p filmcraft --bin filmcraft graphics::
+        run: |
+          cargo test --locked --release -p filmcraft --bin filmcraft graphics::

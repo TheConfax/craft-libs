@@ -279,7 +279,7 @@ index 6402c741104ec818a37bdf563feb74a421b69342..36e17a29f7b00d67e4d42f34cce763b3
      }
      Err(())
 diff --git a/apps/filmcraft/src/graphics/probe/tests.rs b/apps/filmcraft/src/graphics/probe/tests.rs
-index 376b21dbf5d1ffc35b0b5c8a2054ead0c5a09d3f..419df6dca9dc3c028d24f61f4fed75b565c64f51 100644
+index 376b21dbf5d1ffc35b0b5c8a2054ead0c5a09d3f..3e65dc4174d3d2f0c8e4ad88f0f6e2348226f020 100644
 --- a/apps/filmcraft/src/graphics/probe/tests.rs
 +++ b/apps/filmcraft/src/graphics/probe/tests.rs
 @@ -1,7 +1,7 @@
@@ -388,6 +388,15 @@ index 376b21dbf5d1ffc35b0b5c8a2054ead0c5a09d3f..419df6dca9dc3c028d24f61f4fed75b5
  #[test]
  fn the_record_reads_back_and_rejects_anything_else() {
      let r = record(Mode::Dx12, true, NOW);
+@@ -209,7 +248,7 @@ fn the_display_drivers_read_without_failing() {
+ /// The wgpu setup the window would use for `mode` on this platform.
+ fn setup_for(mode: Mode) -> WgpuSetup {
+     let mut options = eframe::NativeOptions::default();
+-    super::super::apply(&mut options, mode, None);
++    super::super::apply(&mut options, mode, None, true);
+     options.wgpu_options.wgpu_setup
+ }
+ 
 diff --git a/apps/filmcraft/src/graphics/tests.rs b/apps/filmcraft/src/graphics/tests.rs
 index 707f010cf53d5ab51d103f5cbc213c386ed2f36e..81305b11481abb6614359b91a69f88495cafb5f3 100644
 --- a/apps/filmcraft/src/graphics/tests.rs
